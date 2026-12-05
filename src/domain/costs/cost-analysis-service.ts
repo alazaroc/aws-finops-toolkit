@@ -25,6 +25,8 @@ export interface AnomalyData {
 
 export interface TagBreakdown {
   tagName: string;
+  /** "tag" for a cost allocation tag, "cost_category" for an AWS Cost Category. */
+  kind: "tag" | "cost_category";
   groupedCosts: CostData[];
   zeroCostGroupValues: string[];
   costAllocationTagEnabled: boolean;
@@ -37,6 +39,20 @@ export interface AccountBreakdown {
   cost: number;
   previousCost: number;
   percentage: number;
+}
+
+export interface UntaggedCostItem {
+  accountId: string;
+  accountName: string;
+  service: string;
+  cost: number;
+}
+
+export interface TagCoverage {
+  tagName: string;
+  taggedCost: number;
+  untaggedCost: number;
+  taggedPercentage: number;
 }
 
 export interface CostAnalysisReport {
@@ -53,6 +69,8 @@ export interface CostAnalysisReport {
   groupedCosts: CostData[];
   tagBreakdowns: TagBreakdown[];
   anomalies: AnomalyData[];
+  tagCoverage?: TagCoverage;
+  untaggedBreakdown?: UntaggedCostItem[];
   regionalBreakdown: Array<{
     region: string;
     cost: number;
@@ -81,6 +99,10 @@ export interface CostAnalysisReport {
 export class CostAnalysisService extends BaseCostService {
   private static readonly MIN_DISPLAY_COST = 0.01;
   private static readonly UNTAGGED_VALUE = "untagged";
+  private static readonly DEFAULT_ANOMALY_PERCENT_INCREASE = 25;
+  private static readonly ANOMALY_MIN_DOLLAR_FLOOR = 0.5;
+  private static readonly ANOMALY_RELATIVE_DIFF_SHARE = 0.05;
+  private static readonly MAX_UNTAGGED_ROWS = 10;
 
   constructor(config: SimpleFinOpsConfig) {
     super(config);
@@ -97,9 +119,12 @@ export class CostAnalysisService extends BaseCostService {
       const prevPeriod = this.calculatePreviousPeriod(startDate, endDate);
 
       // Support multiple tags for grouping
-      const groupByTags = Array.isArray(this.config.cost_analysis.group_by_tag)
+      const tagNames = Array.isArray(this.config.cost_analysis.group_by_tag)
         ? this.config.cost_analysis.group_by_tag
         : [this.config.cost_analysis.group_by_tag];
+      const costCategoryNames = this.config.cost_analysis.group_by_cost_category ?? [];
+      // Tags first, then Cost Categories; both are fetched and rendered the same way
+      const groupByTags = [...tagNames, ...costCategoryNames.filter((c) => !tagNames.includes(c))];
 
       // Detect organization mode
       const orgInfo = await this.detectOrganization();
@@ -114,6 +139,7 @@ export class CostAnalysisService extends BaseCostService {
         Promise<CostExplorerResult | null>,
         Promise<CostExplorerResult | null>,
         Promise<CostExplorerResult>,
+        Promise<CostExplorerResult | null>,
       ] = [
         this.fetchServicesByTags(groupByTags, startDate, endDate),
         this.getCombinedCostBreakdown(startDate, endDate),
@@ -124,6 +150,7 @@ export class CostAnalysisService extends BaseCostService {
           ? this.getAccountBreakdown(prevPeriod.startDate, prevPeriod.endDate)
           : Promise.resolve(null),
         this.costExplorer.getCostsByRecordType(startDate, endDate, this.getFiltersWithCredits()),
+        this.fetchUntaggedBreakdown(tagNames[0], startDate, endDate),
       ];
 
       const [
@@ -134,6 +161,7 @@ export class CostAnalysisService extends BaseCostService {
         accountData,
         prevAccountData,
         recordTypeData,
+        untaggedData,
       ] = await Promise.all(fetchPromises);
 
       const report = this.processCostData(
@@ -154,6 +182,7 @@ export class CostAnalysisService extends BaseCostService {
       const { netCost, creditsApplied } = this.computeNetCost(recordTypeData);
       report.netCost = netCost;
       report.creditsApplied = creditsApplied;
+      report.tagCoverage = this.computeTagCoverage(report, tagNames[0]);
 
       // Enrich with organization data
       report.organizationMode = isOrgMode;
@@ -171,12 +200,81 @@ export class CostAnalysisService extends BaseCostService {
         );
       }
 
+      report.untaggedBreakdown = this.buildUntaggedBreakdown(untaggedData, orgInfo);
+
       this.logTagCoverageWarnings(report);
       return report;
     } catch (error) {
       logger.error("Cost analysis service failed", error as Error);
       throw error;
     }
+  }
+
+  /**
+   * Untagged spend by account and service. Non-critical: a failure here must not
+   * break the report, so it resolves to null.
+   */
+  private async fetchUntaggedBreakdown(
+    tagKey: string,
+    startDate: Date,
+    endDate: Date
+  ): Promise<CostExplorerResult | null> {
+    try {
+      return await this.costExplorer.getUntaggedCostsByAccountAndService(
+        tagKey,
+        startDate,
+        endDate,
+        this.getCommonFilters()
+      );
+    } catch (error) {
+      logger.warn("Could not fetch untagged cost breakdown", {
+        error: error instanceof Error ? error : String(error),
+      });
+      return null;
+    }
+  }
+
+  private buildUntaggedBreakdown(
+    untaggedData: CostExplorerResult | null,
+    orgInfo: OrganizationInfo | null
+  ): UntaggedCostItem[] {
+    const groups = untaggedData?.ResultsByTime?.flatMap((t) => t.Groups ?? []) ?? [];
+    const nameMap = new Map((orgInfo?.accounts ?? []).map((a) => [a.id, a.name]));
+
+    const items = groups
+      .map((group) => {
+        const [accountId = "Unknown", service = "Unknown"] =
+          CostExplorerService.extractGroupKeys(group);
+        return {
+          accountId,
+          accountName: nameMap.get(accountId) || this.config.account_alias || accountId,
+          service,
+          cost: CostExplorerService.extractCostValue(group),
+        };
+      })
+      .filter((item) => item.cost >= CostAnalysisService.MIN_DISPLAY_COST);
+
+    return ArrayUtils.sortBy(items, (a, b) => b.cost - a.cost).slice(
+      0,
+      CostAnalysisService.MAX_UNTAGGED_ROWS
+    );
+  }
+
+  private computeTagCoverage(report: CostAnalysisReport, tagName: string): TagCoverage | undefined {
+    const breakdown = report.tagBreakdowns.find((b) => b.tagName === tagName);
+    if (!breakdown || report.totalCost <= 0) {
+      return undefined;
+    }
+    const untaggedCost = breakdown.groupedCosts
+      .filter((c) => c.groupValue.toLowerCase() === CostAnalysisService.UNTAGGED_VALUE)
+      .reduce((sum, c) => sum + c.cost, 0);
+    const taggedCost = Math.max(report.totalCost - untaggedCost, 0);
+    return {
+      tagName,
+      taggedCost,
+      untaggedCost,
+      taggedPercentage: (taggedCost / report.totalCost) * 100,
+    };
   }
 
   /**
@@ -401,7 +499,8 @@ export class CostAnalysisService extends BaseCostService {
           tag,
           startDate,
           endDate,
-          filter
+          filter,
+          this.isCostCategory(tag) ? "COST_CATEGORY" : "TAG"
         );
       })
     );
@@ -481,9 +580,12 @@ export class CostAnalysisService extends BaseCostService {
         prevCosts
       );
 
-      const costAllocationTagEnabled = this.isCostAllocationTagEnabled(groupedCosts);
+      const isCategory = this.isCostCategory(tagName);
+      // Cost Categories do not depend on cost allocation tag activation
+      const costAllocationTagEnabled = isCategory || this.isCostAllocationTagEnabled(groupedCosts);
       tagBreakdowns.push({
         tagName,
+        kind: isCategory ? "cost_category" : "tag",
         groupedCosts,
         zeroCostGroupValues,
         costAllocationTagEnabled,
@@ -491,7 +593,9 @@ export class CostAnalysisService extends BaseCostService {
           ? undefined
           : this.buildCostAllocationTagWarning(tagName),
       });
-      allGroupedCosts = allGroupedCosts.concat(groupedCosts);
+      if (!isCategory) {
+        allGroupedCosts = allGroupedCosts.concat(groupedCosts);
+      }
     }
 
     // Process global breakdowns from combined data
@@ -499,7 +603,11 @@ export class CostAnalysisService extends BaseCostService {
       this.processGlobalBreakdowns(combinedGlobalData, previousGlobalData);
 
     // Detect anomalies
-    const anomalies = this.detectAnomalies(allGroupedCosts, data.previousTagData);
+    const anomalies = this.detectAnomalies(
+      allGroupedCosts,
+      data.previousTagData,
+      previousTotalCost
+    );
 
     return {
       reportDate: new Date(),
@@ -677,13 +785,35 @@ export class CostAnalysisService extends BaseCostService {
     };
   }
 
+  private isCostCategory(name: string): boolean {
+    return (this.config.cost_analysis.group_by_cost_category ?? []).includes(name);
+  }
+
+  /**
+   * Minimum dollar increase for an anomaly. Configurable; by default it scales
+   * with the previous total so small accounts still surface real jumps.
+   */
+  private getAnomalyMinDollarDiff(previousTotalCost: number): number {
+    const configured = this.config.cost_analysis.anomaly_min_dollar_diff;
+    if (typeof configured === "number") {
+      return configured;
+    }
+    return Math.max(
+      CostAnalysisService.ANOMALY_MIN_DOLLAR_FLOOR,
+      previousTotalCost * CostAnalysisService.ANOMALY_RELATIVE_DIFF_SHARE
+    );
+  }
+
   private detectAnomalies(
     groupedCosts: CostData[],
-    previousTagData: Record<string, Record<string, number>>
+    previousTagData: Record<string, Record<string, number>>,
+    previousTotalCost: number
   ): AnomalyData[] {
     const anomalies: AnomalyData[] = [];
-    const INCREASE_THRESHOLD = 0.25; // 25% increase
-    const MIN_DOLLAR_DIFF = 5.0; // At least $5 difference to avoid noise
+    const increaseThreshold =
+      (this.config.cost_analysis.anomaly_min_percent_increase ??
+        CostAnalysisService.DEFAULT_ANOMALY_PERCENT_INCREASE) / 100;
+    const minDollarDiff = this.getAnomalyMinDollarDiff(previousTotalCost);
 
     for (const groupedCost of groupedCosts) {
       const prevCosts = previousTagData[groupedCost.tagName] || {};
@@ -693,7 +823,7 @@ export class CostAnalysisService extends BaseCostService {
         const diff = groupedCost.cost - prevCost;
         const percentageChange = diff / prevCost;
 
-        if (percentageChange > INCREASE_THRESHOLD && diff > MIN_DOLLAR_DIFF) {
+        if (percentageChange > increaseThreshold && diff > minDollarDiff) {
           anomalies.push({
             groupValue: groupedCost.groupValue,
             tagName: groupedCost.tagName,
@@ -702,7 +832,7 @@ export class CostAnalysisService extends BaseCostService {
             percentageChange: percentageChange * 100,
           });
         }
-      } else if (groupedCost.cost > MIN_DOLLAR_DIFF * 2) {
+      } else if (groupedCost.cost > minDollarDiff * 2) {
         // New group value with significant cost
         anomalies.push({
           groupValue: groupedCost.groupValue,
@@ -714,7 +844,7 @@ export class CostAnalysisService extends BaseCostService {
       }
     }
 
-    return anomalies.sort((a, b) => b.percentageChange - a.percentageChange);
+    return anomalies.sort((x, y) => y.percentageChange - x.percentageChange);
   }
 
   private getThresholdForGroupValue(groupValue: string, tagName: string): number {

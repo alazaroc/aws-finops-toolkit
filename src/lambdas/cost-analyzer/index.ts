@@ -16,17 +16,19 @@ import {
  */
 export class CostAnalyzer {
   private static readonly REPORT_TYPE = "cost-analysis";
+  /** Below this previous cost (rounds to $0.00) an item counts as new. */
+  private static readonly NEW_ITEM_MAX_PREVIOUS_COST = 0.005;
   private emailService: EmailService;
   private config: SimpleFinOpsConfig;
   private costAnalysisService: CostAnalysisService;
   private reportService: FinOpsReportService;
 
   /**
-   * Format Δ% column: shows "NEW" for items with previous cost < $1,
+   * Format Δ% column: shows "NEW" only when there was no previous cost,
    * otherwise shows the percentage change with color coding.
    */
   private static formatDelta(currentCost: number, previousCost: number): string {
-    if (previousCost < 1) {
+    if (previousCost < CostAnalyzer.NEW_ITEM_MAX_PREVIOUS_COST) {
       return `<span style="color: #6366f1; font-weight: 500;">NEW</span>`;
     }
     const diff = currentCost - previousCost;
@@ -95,7 +97,7 @@ export class CostAnalyzer {
             const topService = report.serviceBreakdown[0];
             const topDiff = topService.cost - topService.previousCost;
             if (Math.abs(topDiff) / Math.abs(diff) > 0.7) {
-              const isNew = topService.previousCost < 1;
+              const isNew = topService.previousCost < CostAnalyzer.NEW_ITEM_MAX_PREVIOUS_COST;
               const driver = isNew ? `${topService.service} (new)` : topService.service;
               return `${pctStr} — driven by ${driver}`;
             }
@@ -104,6 +106,11 @@ export class CostAnalyzer {
         })(),
         "Tag Values": report.groupedCosts.length.toString(),
         "🚨 Anomalies": report.anomalies.length.toString(),
+        ...(report.tagCoverage
+          ? {
+              [`🏷️ Tagged (${report.tagCoverage.tagName})`]: `${report.tagCoverage.taggedPercentage.toFixed(0)}% ($${report.tagCoverage.taggedCost.toFixed(2)}) · untagged $${report.tagCoverage.untaggedCost.toFixed(2)}`,
+            }
+          : {}),
         ...(report.creditsApplied && report.creditsApplied > 0.01
           ? {
               "🎟️ Credits Applied": `-$${report.creditsApplied.toFixed(2)}`,
@@ -122,9 +129,28 @@ export class CostAnalyzer {
         HtmlReportBuilder.buildCostBreakdownTable(tb.groupedCosts, tb.tagName, {
           costAllocationTagEnabled: tb.costAllocationTagEnabled,
           errorMessage: tb.errorMessage,
+          kind: tb.kind,
         })
       )
       .join("");
+
+    const untaggedTable =
+      report.untaggedBreakdown && report.untaggedBreakdown.length > 0
+        ? HtmlReportBuilder.buildSummaryTable(report.untaggedBreakdown, {
+            title: `🏷️ Untagged cost by account and service (no "${report.tagCoverage?.tagName ?? "project"}" tag)`,
+            note: "Largest untagged items. Some services (Route 53 zones, Cost Explorer API, Control Tower) cannot be tagged; cover them with a Cost Category.",
+            columns: [
+              {
+                key: "accountName",
+                label: "Account",
+                format: (v, row) =>
+                  `${v} <span style="color:#6b7280;font-size:0.85em;">(${row.accountId})</span>`,
+              },
+              { key: "service", label: "Service" },
+              { key: "cost", label: "Cost", format: (v) => `$${v.toFixed(2)}` },
+            ],
+          })
+        : "";
 
     // Zero cost tag values
     const zeroCostTables = report.tagBreakdowns
@@ -241,6 +267,7 @@ export class CostAnalyzer {
       executiveSummary,
       anomalyTable,
       tagTables,
+      untaggedTable,
       zeroCostTables,
       accountTable,
       serviceTable,

@@ -13,6 +13,12 @@ interface CostAnalysisConfig {
   total_monthly_threshold: number;
   group_value_thresholds?: Record<string, Record<string, number>>;
   project_thresholds?: Record<string, Record<string, number>>;
+  /** Cost Categories (Billing) to report on, in addition to the tag grouping. */
+  group_by_cost_category?: string[];
+  /** Anomaly detection: minimum % increase vs previous month (default 25). */
+  anomaly_min_percent_increase?: number;
+  /** Anomaly detection: minimum $ increase. Default: max($0.50, 5% of previous total). */
+  anomaly_min_dollar_diff?: number;
   exclude_services?: string[];
   include_services?: string[];
   exclude_accounts?: string[];

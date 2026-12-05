@@ -792,14 +792,19 @@ export class HtmlReportBuilder {
   static buildCostBreakdownTable(
     data: any[],
     tagName: string,
-    options: { costAllocationTagEnabled?: boolean; errorMessage?: string } = {}
+    options: {
+      costAllocationTagEnabled?: boolean;
+      errorMessage?: string;
+      kind?: "tag" | "cost_category";
+    } = {}
   ): string {
     if (data.length === 0) {
       return "";
     }
 
     const costAllocationTagEnabled = options.costAllocationTagEnabled !== false;
-    let html = `<h3>Cost Breakdown by Tag: ${tagName}</h3>\n`;
+    const heading = options.kind === "cost_category" ? "Cost Category" : "Tag";
+    let html = `<h3>Cost Breakdown by ${heading}: ${tagName}</h3>\n`;
     if (!costAllocationTagEnabled && options.errorMessage) {
       html += `<p class="table-note" style="color: #b91c1c; font-weight: 700;">${options.errorMessage}</p>\n`;
     }

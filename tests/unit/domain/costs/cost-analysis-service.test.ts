@@ -97,8 +97,32 @@ describe("CostAnalysisService", () => {
       ],
     } as any);
 
+    jest
+      .spyOn(CostExplorerService.prototype, "getUntaggedCostsByAccountAndService")
+      .mockResolvedValue({
+        ResultsByTime: [
+          {
+            Groups: [
+              {
+                Keys: ["852439566690", "Amazon Route 53"],
+                Metrics: { UnblendedCost: { Amount: "0.57" } },
+              },
+            ],
+          },
+        ],
+      } as any);
+
     const report = await service.analyzeCosts();
 
+    expect(report.untaggedBreakdown).toEqual([
+      expect.objectContaining({
+        accountId: "852439566690",
+        service: "Amazon Route 53",
+        cost: 0.57,
+      }),
+    ]);
+    expect(report.tagCoverage?.untaggedCost).toBe(0);
+    expect(report.tagCoverage?.taggedPercentage).toBe(100);
     expect(report.totalCost).toBe(60);
     expect(report.previousTotalCost).toBe(50);
     expect(report.groupedCosts.length).toBe(2);
@@ -116,5 +140,85 @@ describe("CostAnalysisService", () => {
 
     expect(report.anomalies.length).toBe(1);
     expect(report.anomalies[0].groupValue).toBe("FinOps");
+  });
+
+  describe("small-account anomalies, coverage and cost categories", () => {
+    const usage = (key: string[], amount: string) => ({
+      Keys: key,
+      Metrics: { UnblendedCost: { Amount: amount } },
+    });
+
+    const mockSmallAccount = () => {
+      jest
+        .spyOn(CostExplorerService.prototype, "getCombinedRegionAndServiceBreakdown")
+        .mockResolvedValueOnce({
+          ResultsByTime: [{ Groups: [usage(["us-east-1", "Bedrock"], "4")] }],
+        } as any)
+        .mockResolvedValueOnce({
+          ResultsByTime: [{ Groups: [usage(["us-east-1", "Bedrock"], "2")] }],
+        } as any);
+      jest
+        .spyOn(CostExplorerService.prototype, "getCostsByRecordType")
+        .mockResolvedValue({ ResultsByTime: [{ Groups: [] }] } as any);
+      jest
+        .spyOn(CostExplorerService.prototype, "getUntaggedCostsByAccountAndService")
+        .mockResolvedValue({ ResultsByTime: [{ Groups: [] }] } as any);
+    };
+
+    it("flags a relative jump in a small account and computes tag coverage", async () => {
+      mockSmallAccount();
+      const tagMock = jest.spyOn(CostExplorerService.prototype, "getCostsByServiceAndTag");
+      tagMock.mockResolvedValueOnce({
+        ResultsByTime: [
+          {
+            Groups: [usage(["project$app", "Bedrock"], "3"), usage(["project$", "Bedrock"], "1")],
+          },
+        ],
+      } as any);
+      tagMock.mockResolvedValueOnce({
+        ResultsByTime: [{ Groups: [usage(["project$app", "Bedrock"], "1")] }],
+      } as any);
+
+      const report = await service.analyzeCosts();
+
+      expect(report.anomalies.map((a) => a.groupValue)).toEqual(["app"]);
+      expect(report.tagCoverage?.taggedPercentage).toBe(75);
+      expect(report.tagCoverage?.untaggedCost).toBe(1);
+    });
+
+    it("honours configured anomaly thresholds", async () => {
+      config.cost_analysis.anomaly_min_dollar_diff = 5;
+      mockSmallAccount();
+      const tagMock = jest.spyOn(CostExplorerService.prototype, "getCostsByServiceAndTag");
+      tagMock.mockResolvedValueOnce({
+        ResultsByTime: [{ Groups: [usage(["project$app", "Bedrock"], "4")] }],
+      } as any);
+      tagMock.mockResolvedValueOnce({
+        ResultsByTime: [{ Groups: [usage(["project$app", "Bedrock"], "2")] }],
+      } as any);
+
+      const report = await service.analyzeCosts();
+
+      expect(report.anomalies).toHaveLength(0);
+    });
+
+    it("queries Cost Categories with the COST_CATEGORY group type", async () => {
+      config.cost_analysis.group_by_cost_category = ["By project"];
+      mockSmallAccount();
+      const tagMock = jest
+        .spyOn(CostExplorerService.prototype, "getCostsByServiceAndTag")
+        .mockResolvedValue({
+          ResultsByTime: [{ Groups: [usage(["blog", "Bedrock"], "4")] }],
+        } as any);
+
+      const report = await service.analyzeCosts();
+
+      const types = tagMock.mock.calls.map((c) => [c[0], c[4]]);
+      expect(types).toContainEqual(["By project", "COST_CATEGORY"]);
+      expect(types).toContainEqual(["project", "TAG"]);
+      const category = report.tagBreakdowns.find((b) => b.kind === "cost_category");
+      expect(category?.groupedCosts[0].groupValue).toBe("blog");
+      expect(category?.costAllocationTagEnabled).toBe(true);
+    });
   });
 });

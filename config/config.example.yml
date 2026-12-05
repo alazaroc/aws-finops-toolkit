@@ -52,6 +52,9 @@ lambdas:
 # Cost analysis configuration
 cost_analysis:
   group_by_tag: "project" # default "project"
+  # group_by_cost_category: ["By project"] # also report an AWS Cost Category (covers untaggable/Control Tower costs)
+  # anomaly_min_percent_increase: 25 # default 25
+  # anomaly_min_dollar_diff: 0.5 # default: max($0.50, 5% of previous total)
   total_monthly_threshold: 20.0 # default 20.0
 
 # AWS Organizations - multi-account cost reporting (cost lambdas only)

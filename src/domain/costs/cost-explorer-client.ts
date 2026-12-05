@@ -260,7 +260,8 @@ export class CostExplorerService {
     tagKey: string,
     startDate: Date,
     endDate: Date,
-    filter?: GetCostAndUsageRequest["Filter"]
+    filter?: GetCostAndUsageRequest["Filter"],
+    groupType: "TAG" | "COST_CATEGORY" = "TAG"
   ): Promise<CostExplorerResult> {
     try {
       const command = new GetCostAndUsageCommand({
@@ -272,7 +273,7 @@ export class CostExplorerService {
         Metrics: ["BlendedCost", "UnblendedCost"],
         GroupBy: [
           {
-            Type: "TAG",
+            Type: groupType,
             Key: tagKey,
           },
           {
@@ -348,6 +349,43 @@ export class CostExplorerService {
       return (await this.costExplorerClient.send(command)) as GetCostAndUsageCommandOutput;
     } catch (error) {
       logger.error("Failed to get costs by account", error as Error);
+      throw error;
+    }
+  }
+
+  /**
+   * Get costs that do NOT carry the given tag, grouped by LINKED_ACCOUNT and SERVICE.
+   * Used to show where the untagged spend comes from.
+   */
+  async getUntaggedCostsByAccountAndService(
+    tagKey: string,
+    startDate: Date,
+    endDate: Date,
+    filter?: GetCostAndUsageRequest["Filter"]
+  ): Promise<CostExplorerResult> {
+    try {
+      const untaggedFilter: NonNullable<GetCostAndUsageRequest["Filter"]> = {
+        Tags: { Key: tagKey, MatchOptions: ["ABSENT"] },
+      };
+      const command = new GetCostAndUsageCommand({
+        TimePeriod: {
+          Start: startDate.toISOString().split("T")[0],
+          End: endDate.toISOString().split("T")[0],
+        },
+        Granularity: "MONTHLY",
+        Metrics: ["BlendedCost", "UnblendedCost"],
+        GroupBy: [
+          { Type: "DIMENSION", Key: "LINKED_ACCOUNT" },
+          { Type: "DIMENSION", Key: "SERVICE" },
+        ],
+        Filter: filter ? { And: [filter, untaggedFilter] } : untaggedFilter,
+      });
+
+      return (await this.costExplorerClient.send(command)) as GetCostAndUsageCommandOutput;
+    } catch (error) {
+      logger.error("Failed to get untagged costs by account and service", error as Error, {
+        tagKey,
+      });
       throw error;
     }
   }

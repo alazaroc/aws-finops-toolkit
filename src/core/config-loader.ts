@@ -20,6 +20,9 @@ interface ConfigYaml {
   };
   cost_analysis?: {
     group_by_tag?: string;
+    group_by_cost_category?: string | string[];
+    anomaly_min_percent_increase?: number;
+    anomaly_min_dollar_diff?: number;
     total_monthly_threshold?: number;
     group_value_thresholds?: Record<string, Record<string, number>>;
     project_thresholds?: Record<string, Record<string, number>>;
@@ -282,6 +285,13 @@ export class SimpleEnvLoader {
       ? parseFloat(process.env.TOTAL_THRESHOLD)
       : (configFile?.cost_analysis?.total_monthly_threshold ?? 20.0);
 
+    const normalizeStringList = (value: string | string[] | undefined): string[] | undefined => {
+      const list = (Array.isArray(value) ? value : value ? [value] : [])
+        .map((v) => String(v).trim())
+        .filter(Boolean);
+      return list.length > 0 ? list : undefined;
+    };
+
     const normalizeThresholds = (
       value: any
     ): Record<string, Record<string, number>> | undefined => {
@@ -436,6 +446,11 @@ export class SimpleEnvLoader {
         total_monthly_threshold: totalThreshold,
         group_value_thresholds: groupValueThresholds,
         project_thresholds: groupValueThresholds,
+        group_by_cost_category: normalizeStringList(
+          configFile?.cost_analysis?.group_by_cost_category
+        ),
+        anomaly_min_percent_increase: configFile?.cost_analysis?.anomaly_min_percent_increase,
+        anomaly_min_dollar_diff: configFile?.cost_analysis?.anomaly_min_dollar_diff,
       },
       required_tags: requiredTags,
       schedules: {
