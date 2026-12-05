@@ -41,6 +41,7 @@ jobs:
           use-installer: true
 
       - name: Validate SAM template
-        run: sam validate --lint --region eu-south-2
+        # Same region as samconfig.toml: AWS::Budgets::Budget does not exist in eu-south-2
+        run: sam validate --lint --region us-east-1
         env:
-          AWS_DEFAULT_REGION: eu-south-2
+          AWS_DEFAULT_REGION: us-east-1
