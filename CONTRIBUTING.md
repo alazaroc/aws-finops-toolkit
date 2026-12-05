@@ -33,7 +33,7 @@ Thanks for your interest in contributing. This guide describes how to get starte
 
 ### Prerequisites
 
-- Node.js 22+
+- Node.js 26+
 - AWS CLI configured
 - AWS SAM CLI installed
 

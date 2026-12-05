@@ -5,7 +5,7 @@ Always use `npm run deploy` instead of running `sam deploy` directly.
 
 ## Requirements
 
-- Node.js 22+, AWS CLI, AWS SAM CLI
+- Node.js 26+, AWS CLI, AWS SAM CLI
 - `config/config.yml` configured (see `config/config.example.yml`)
 - Valid AWS credentials
 

@@ -18,7 +18,7 @@ Run this after cloning or whenever new dependencies are added.
 
 ## Requirements
 
-- Node.js 22+ — `node --version`
+- Node.js 26+ — `node --version`
 - npm — `npm --version`
 
 ## When to run
@@ -38,6 +38,6 @@ Run this after cloning or whenever new dependencies are added.
 **Node.js version issues**
 
 ```bash
-node --version  # must be >= 22
+node --version  # must be >= 26
 # upgrade via nvm or fnm
 ```

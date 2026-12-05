@@ -4,7 +4,7 @@
 
 - **IaC**: AWS SAM (Serverless Application Model) with CloudFormation
 - **Deployment**: Custom script `scripts/deploy.js` — always use `npm run deploy`, never `sam deploy` directly
-- **Runtime**: Node.js 22.x on AWS Lambda
+- **Runtime**: Node.js 26.x on AWS Lambda
 - **Language**: TypeScript strict mode (target ES2022, module CommonJS, moduleResolution node)
 - **Output**: `dist/` (declarations + sourcemaps enabled)
 

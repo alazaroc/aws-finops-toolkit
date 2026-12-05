@@ -29,3 +29,13 @@ How this toolkit maps to the three phases of the FinOps framework.
 | Inform   | High     |
 | Optimize | High     |
 | Operate  | Medium   |
+
+## Coverage matrix: what each component does and does not do
+
+| Phase        | Component                          | What it delivers                                     | What it does NOT do                 |
+| ------------ | ---------------------------------- | ---------------------------------------------------- | ----------------------------------- |
+| **Inform**   | cost-analyzer                      | Top services by tag value, anomalies, HTML reports   | Advanced BI / complete dashboards   |
+| **Inform**   | compliance-checker + tag-inventory | Required tag control + management                    | Doesn't "fix tags" automatically    |
+| **Inform**   | historical-cost-analyzer           | Direct lambda invocation that stores JSON/HTML in S3 | Doesn't generate emails             |
+| **Optimize** | optimization-insights              | Consolidated and prioritized recommendations         | Doesn't apply changes automatically |
+| **Operate**  | compliance-checker + schedules     | Recurring execution + reports                        | Doesn't block deployments           |
