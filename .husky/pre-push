@@ -1,0 +1,3 @@
+#!/usr/bin/env sh
+set -e
+sh .husky/check-pushed.sh npm run validate
